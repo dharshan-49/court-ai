@@ -1,0 +1,71 @@
+.hero {
+  background-image: url("assets/supreme-court-india.png");
+}
+
+.hero .india-flag {
+  display: inline-block;
+  width: 25px;
+  height: 17px;
+  margin-left: 8px;
+  vertical-align: -4px;
+  border-radius: 1px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.45);
+}
+
+.trust-strip,
+.services,
+.faq,
+.testimonial {
+  background-image: url("https://patronslegal.com/blogs/wp-content/uploads/2026/01/File-an-SLP-in-the-Supreme-Court-of-India.jpg");
+    linear-gradient(rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.92)),
+    url("https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&w=2000&q=80");
+  background-position: center;
+  background-size: cover;
+  background-attachment: fixed;
+}
+
+.approach,
+.contact-band,
+.footer {
+  background-image:
+    linear-gradient(rgba(18, 12, 13, 0.88), rgba(18, 12, 13, 0.88)),
+    url("https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&w=2000&q=80");
+  background-position: center;
+  background-size: cover;
+  background-attachment: fixed;
+}
+
+.dashboard-banner {
+  background-image:
+    linear-gradient(90deg, rgba(37, 17, 18, 0.89), rgba(55, 22, 25, 0.75) 59%, rgba(67, 27, 31, 0.56)),
+    url("assets/indian-legal-gavel.png");
+  background-position: center;
+  background-size: cover;
+}
+
+.workspace {
+  background-image:
+    linear-gradient(rgba(248, 247, 246, 0.78), rgba(248, 247, 246, 0.78)),
+    url("assets/indian-legal-gavel.png");
+  background-position: center;
+  background-size: cover;
+  background-attachment: fixed;
+}
+
+.workspace-top {
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(12px);
+}
+
+@media (max-width: 680px) {
+  .trust-strip,
+  .services,
+  .faq,
+  .testimonial,
+  .approach,
+  .contact-band,
+  .footer,
+  .workspace {
+    background-attachment: scroll;
+  }
+}

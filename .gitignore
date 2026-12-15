@@ -1,0 +1,5 @@
+backend/.env
+backend/uploads/
+backend/__pycache__/
+backend/app/__pycache__/
+*.py[cod]
