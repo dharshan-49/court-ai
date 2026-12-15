@@ -4,7 +4,9 @@ import json
 import logging
 import os
 import re
+import threading
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -21,8 +23,6 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, select
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 
 logging.basicConfig(level=logging.INFO)
@@ -31,7 +31,6 @@ DISCLAIMER = "IL (Indian Law) AI provides legal information for educational and 
 
 
 class Settings(BaseSettings):
-    database_url: str = "postgresql+psycopg://nyayaai:nyayaai@localhost:5432/nyayaai"
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
     openai_base_url: str = ""
@@ -49,77 +48,72 @@ if len(settings.jwt_secret) < 32 or settings.jwt_secret.startswith("development-
         raise RuntimeError("Set a unique JWT_SECRET of at least 32 characters in production.")
 
 session_cookie_samesite = "none" if settings.cookie_secure else "lax"
-engine = create_engine(
-    settings.database_url,
-    pool_pre_ping=True,
-    connect_args={"timeout": 30} if settings.database_url.startswith("sqlite") else {},
-)
-SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 password_hash = PasswordHash.recommended()
 
 
-class Base(DeclarativeBase):
-    pass
+@dataclass
+class User:
+    id: str
+    full_name: str
+    email: str
+    password_hash: str
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
-class User(Base):
-    __tablename__ = "users"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    full_name: Mapped[str] = mapped_column(String(120))
-    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    cases: Mapped[list[Case]] = relationship(back_populates="owner", cascade="all, delete-orphan")
+@dataclass
+class Message:
+    id: str
+    role: str
+    content: str
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
-class Case(Base):
-    __tablename__ = "cases"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    case_number: Mapped[str] = mapped_column(String(32), unique=True, index=True)
-    title: Mapped[str] = mapped_column(String(180), default="New legal matter")
-    category: Mapped[str] = mapped_column(String(100), default="Being assessed")
-    status: Mapped[str] = mapped_column(String(30), default="Draft")
-    analysis_json: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
-    owner: Mapped[User] = relationship(back_populates="cases")
-    messages: Mapped[list[Message]] = relationship(back_populates="case", cascade="all, delete-orphan", order_by="Message.created_at")
-    documents: Mapped[list[Document]] = relationship(back_populates="case", cascade="all, delete-orphan", order_by="Document.created_at")
-    activities: Mapped[list[CaseActivity]] = relationship(back_populates="case", cascade="all, delete-orphan", order_by="CaseActivity.created_at")
+@dataclass
+class Document:
+    id: str
+    filename: str
+    storage_name: str
+    content_type: str
+    size: int
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
-class Message(Base):
-    __tablename__ = "messages"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    case_id: Mapped[str] = mapped_column(ForeignKey("cases.id", ondelete="CASCADE"), index=True)
-    role: Mapped[str] = mapped_column(String(20))
-    content: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    case: Mapped[Case] = relationship(back_populates="messages")
+@dataclass
+class CaseActivity:
+    id: str
+    user_id: str
+    case_id: str | None
+    kind: str
+    message: str
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
-class Document(Base):
-    __tablename__ = "documents"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    case_id: Mapped[str] = mapped_column(ForeignKey("cases.id", ondelete="CASCADE"), index=True)
-    filename: Mapped[str] = mapped_column(String(255))
-    storage_name: Mapped[str] = mapped_column(String(80), unique=True)
-    content_type: Mapped[str] = mapped_column(String(120))
-    size: Mapped[int] = mapped_column(Integer)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    case: Mapped[Case] = relationship(back_populates="documents")
+@dataclass
+class Case:
+    id: str
+    user_id: str
+    case_number: str
+    title: str = "New legal matter"
+    category: str = "Being assessed"
+    status: str = "Draft"
+    analysis_json: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    messages: list[Message] = field(default_factory=list)
+    documents: list[Document] = field(default_factory=list)
+    activities: list[CaseActivity] = field(default_factory=list)
 
 
-class CaseActivity(Base):
-    __tablename__ = "case_activities"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    case_id: Mapped[str | None] = mapped_column(ForeignKey("cases.id", ondelete="CASCADE"), nullable=True, index=True)
-    kind: Mapped[str] = mapped_column(String(40))
-    message: Mapped[str] = mapped_column(String(240))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    case: Mapped[Case | None] = relationship(back_populates="activities")
+class MemoryStore:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.users_by_id: dict[str, User] = {}
+        self.user_ids_by_email: dict[str, str] = {}
+        self.cases_by_id: dict[str, Case] = {}
+        self.activities_by_user: dict[str, list[CaseActivity]] = {}
+
+
+store = MemoryStore()
 
 
 class RegisterBody(BaseModel):
@@ -143,11 +137,6 @@ class MessageBody(BaseModel):
 
 class ComplaintBody(BaseModel):
     complaint_draft: str = Field(min_length=1, max_length=30000)
-
-
-def get_db():
-    with SessionLocal() as db:
-        yield db
 
 
 def user_view(user: User) -> dict[str, Any]:
@@ -181,13 +170,14 @@ def case_view(case: Case, include_messages: bool = False) -> dict[str, Any]:
     return result
 
 
-def current_user(request: Request, db: Session = Depends(get_db)) -> User:
+def current_user(request: Request) -> User:
     token = request.cookies.get("nyayaai_session")
     if not token:
         raise HTTPException(status_code=401, detail="Please sign in to continue.")
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"], options={"require": ["sub", "exp"]})
-        user = db.get(User, payload["sub"])
+        with store.lock:
+            user = store.users_by_id.get(payload["sub"])
     except (jwt.PyJWTError, KeyError):
         raise HTTPException(status_code=401, detail="Your session has expired. Please sign in again.")
     if not user:
@@ -201,15 +191,24 @@ def set_session_cookie(response: Response, user: User) -> None:
                         samesite=session_cookie_samesite, max_age=12 * 60 * 60, path="/")
 
 
-def owned_case(case_id: str, user: User, db: Session) -> Case:
-    case = db.scalar(select(Case).where(Case.id == case_id, Case.user_id == user.id))
+def owned_case(case_id: str, user: User) -> Case:
+    with store.lock:
+        case = store.cases_by_id.get(case_id)
+        if case and case.user_id != user.id:
+            case = None
     if not case:
         raise HTTPException(status_code=404, detail="Case not found.")
     return case
 
 
-def add_activity(db: Session, user_id: str, case_id: str | None, kind: str, message: str) -> None:
-    db.add(CaseActivity(user_id=user_id, case_id=case_id, kind=kind, message=message))
+def add_activity(user_id: str, case_id: str | None, kind: str, message: str) -> None:
+    activity = CaseActivity(
+        id=str(uuid.uuid4()), user_id=user_id, case_id=case_id, kind=kind, message=message
+    )
+    with store.lock:
+        store.activities_by_user.setdefault(user_id, []).append(activity)
+        if case_id and case_id in store.cases_by_id:
+            store.cases_by_id[case_id].activities.append(activity)
 
 
 def get_ai_client() -> OpenAI:
@@ -295,37 +294,35 @@ app.add_middleware(
 
 @app.on_event("startup")
 def startup() -> None:
-    Base.metadata.create_all(bind=engine)
     Path(settings.upload_dir).resolve().mkdir(parents=True, exist_ok=True)
 
 
 @app.get("/api/health")
-def health(db: Session = Depends(get_db)):
-    db.execute(select(1))
+def health():
     return {"status": "ok"}
 
 
 @app.post("/api/auth/register")
-def register(body: RegisterBody, response: Response, db: Session = Depends(get_db)):
+def register(body: RegisterBody, response: Response):
     email = str(body.email).lower()
-    if db.scalar(select(User).where(User.email == email)):
-        raise HTTPException(status_code=409, detail="An account with that email already exists.")
-    user = User(full_name=body.full_name.strip(), email=email, password_hash=password_hash.hash(body.password))
-    db.add(user)
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        logger.exception("Could not register user")
-        raise HTTPException(status_code=500, detail="We could not create your account. Please try again.")
-    db.refresh(user)
+    with store.lock:
+        if email in store.user_ids_by_email:
+            raise HTTPException(status_code=409, detail="An account with that email already exists.")
+        user = User(
+            id=str(uuid.uuid4()), full_name=body.full_name.strip(), email=email,
+            password_hash=password_hash.hash(body.password),
+        )
+        store.users_by_id[user.id] = user
+        store.user_ids_by_email[email] = user.id
     set_session_cookie(response, user)
     return user_view(user)
 
 
 @app.post("/api/auth/login")
-def login(body: LoginBody, response: Response, db: Session = Depends(get_db)):
-    user = db.scalar(select(User).where(User.email == str(body.email).lower()))
+def login(body: LoginBody, response: Response):
+    with store.lock:
+        user_id = store.user_ids_by_email.get(str(body.email).lower())
+        user = store.users_by_id.get(user_id) if user_id else None
     if not user or not password_hash.verify(body.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Email or password is incorrect.")
     set_session_cookie(response, user)
@@ -350,33 +347,38 @@ def forgot_password(body: ForgotBody):
 
 
 @app.get("/api/cases")
-def list_cases(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    cases = db.scalars(select(Case).where(Case.user_id == user.id).order_by(Case.updated_at.desc())).all()
+def list_cases(user: User = Depends(current_user)):
+    with store.lock:
+        cases = sorted(
+            (case for case in store.cases_by_id.values() if case.user_id == user.id),
+            key=lambda case: case.updated_at,
+            reverse=True,
+        )
     return [case_view(case) for case in cases]
 
 
 @app.post("/api/cases")
-def create_case(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def create_case(user: User = Depends(current_user)):
     now = datetime.now(timezone.utc)
-    case = Case(user_id=user.id, case_number=f"NYA-{now:%Y%m%d}-{uuid.uuid4().hex[:6].upper()}",
-                title="New legal matter", category="Being assessed", status="Draft")
-    db.add(case)
-    db.flush()
-    add_activity(db, user.id, case.id, "case_created", "Case workspace created.")
-    db.commit()
-    db.refresh(case)
+    case = Case(
+        id=str(uuid.uuid4()), user_id=user.id,
+        case_number=f"NYA-{now:%Y%m%d}-{uuid.uuid4().hex[:6].upper()}",
+    )
+    with store.lock:
+        store.cases_by_id[case.id] = case
+    add_activity(user.id, case.id, "case_created", "Case workspace created.")
     return case_view(case)
 
 
 @app.get("/api/cases/{case_id}")
-def get_case(case_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return case_view(owned_case(case_id, user, db), include_messages=True)
+def get_case(case_id: str, user: User = Depends(current_user)):
+    return case_view(owned_case(case_id, user), include_messages=True)
 
 
 @app.patch("/api/cases/{case_id}/complaint")
 def update_complaint(case_id: str, body: ComplaintBody,
-                     user: User = Depends(current_user), db: Session = Depends(get_db)):
-    case = owned_case(case_id, user, db)
+                     user: User = Depends(current_user)):
+    case = owned_case(case_id, user)
     analysis = analysis_view(case)
     if not analysis or not analysis.get("complaint_draft"):
         raise HTTPException(status_code=404, detail="This case does not have a complaint draft yet.")
@@ -384,31 +386,25 @@ def update_complaint(case_id: str, body: ComplaintBody,
     analysis["disclaimer"] = DISCLAIMER
     case.analysis_json = json.dumps(analysis, ensure_ascii=False)
     case.updated_at = datetime.now(timezone.utc)
-    add_activity(db, user.id, case.id, "complaint_updated", "Complaint draft edits saved.")
-    db.commit()
+    add_activity(user.id, case.id, "complaint_updated", "Complaint draft edits saved.")
     return {"analysis": analysis}
 
 
 @app.post("/api/cases/{case_id}/messages")
-def create_message(case_id: str, body: MessageBody, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    case = owned_case(case_id, user, db)
-    db.add(Message(case_id=case.id, role="user", content=body.content.strip()))
-    db.flush()
-    messages = db.scalars(
-        select(Message).where(Message.case_id == case.id)
-        .order_by(Message.created_at.desc(), Message.id.desc())
-        .limit(30)
-    ).all()
+def create_message(case_id: str, body: MessageBody, user: User = Depends(current_user)):
+    case = owned_case(case_id, user)
+    with store.lock:
+        case.messages.append(Message(id=str(uuid.uuid4()), role="user", content=body.content.strip()))
+        messages = case.messages[-30:]
     history = [{"role": "system", "content": SYSTEM_PROMPT}]
     history.extend(
         {"role": message.role, "content": message.content}
-        for message in reversed(messages)
+        for message in messages
         if message.role in ("user", "assistant")
     )
-    db.commit()
-    try:
-        reply, analysis = ask_ai(history)
-        db.add(Message(case_id=case.id, role="assistant", content=reply))
+    reply, analysis = ask_ai(history)
+    with store.lock:
+        case.messages.append(Message(id=str(uuid.uuid4()), role="assistant", content=reply))
         if analysis:
             category = analysis.get("category")
             if isinstance(category, str) and category.strip():
@@ -417,12 +413,8 @@ def create_message(case_id: str, body: MessageBody, user: User = Depends(current
             case.status = "Draft"
             case.analysis_json = json.dumps(analysis, ensure_ascii=False)
         case.updated_at = datetime.now(timezone.utc)
-        add_activity(db, user.id, case.id, "ai_recommendation" if analysis else "case_update",
-                     "AI preliminary report generated." if analysis else "Consultation updated.")
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
+    add_activity(user.id, case.id, "ai_recommendation" if analysis else "case_update",
+                 "AI preliminary report generated." if analysis else "Consultation updated.")
     return {"reply": reply, "analysis": analysis}
 
 
@@ -432,8 +424,8 @@ ALLOWED_TYPES = {"application/pdf", "image/png", "image/jpeg", "image/webp", "te
 
 @app.post("/api/cases/{case_id}/documents")
 async def upload_document(case_id: str, file: UploadFile = File(...),
-                          user: User = Depends(current_user), db: Session = Depends(get_db)):
-    case = owned_case(case_id, user, db)
+                          user: User = Depends(current_user)):
+    case = owned_case(case_id, user)
     original_name = Path(file.filename or "document").name
     if Path(original_name).suffix.lower() not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=415, detail="This file type is not supported.")
@@ -448,18 +440,18 @@ async def upload_document(case_id: str, file: UploadFile = File(...),
     destination = Path(settings.upload_dir).resolve() / storage_name
     try:
         destination.write_bytes(contents)
-        document = Document(case_id=case.id, filename=original_name[:255], storage_name=storage_name,
-                            content_type=file.content_type or "application/octet-stream", size=len(contents))
-        db.add(document)
-        case.updated_at = datetime.now(timezone.utc)
-        add_activity(db, user.id, case.id, "document_upload", f"Document uploaded: {original_name[:180]}")
-        db.commit()
-        db.refresh(document)
+        document = Document(
+            id=str(uuid.uuid4()), filename=original_name[:255], storage_name=storage_name,
+            content_type=file.content_type or "application/octet-stream", size=len(contents),
+        )
+        with store.lock:
+            case.documents.append(document)
+            case.updated_at = datetime.now(timezone.utc)
+        add_activity(user.id, case.id, "document_upload", f"Document uploaded: {original_name[:180]}")
         return {"id": document.id, "filename": document.filename, "size": document.size,
                 "content_type": document.content_type, "created_at": document.created_at.isoformat()}
     except Exception:
         destination.unlink(missing_ok=True)
-        db.rollback()
         logger.exception("Document upload failed")
         raise HTTPException(status_code=500, detail="The document could not be saved.")
     finally:
@@ -467,19 +459,21 @@ async def upload_document(case_id: str, file: UploadFile = File(...),
 
 
 @app.get("/api/notifications")
-def list_notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    activities = db.scalars(
-        select(CaseActivity).where(CaseActivity.user_id == user.id)
-        .order_by(CaseActivity.created_at.desc()).limit(50)
-    ).all()
+def list_notifications(user: User = Depends(current_user)):
+    with store.lock:
+        activities = sorted(
+            store.activities_by_user.get(user.id, []),
+            key=lambda activity: activity.created_at,
+            reverse=True,
+        )[:50]
     return [{"id": item.id, "kind": item.kind, "message": item.message,
              "case_id": item.case_id, "created_at": item.created_at.isoformat()}
             for item in activities]
 
 
 @app.get("/api/cases/{case_id}/complaint.pdf")
-def complaint_pdf(case_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    case = owned_case(case_id, user, db)
+def complaint_pdf(case_id: str, user: User = Depends(current_user)):
+    case = owned_case(case_id, user)
     analysis = analysis_view(case)
     if not analysis or not analysis.get("complaint_draft"):
         raise HTTPException(status_code=404, detail="This case does not have a complaint draft yet.")
